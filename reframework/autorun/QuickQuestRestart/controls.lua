@@ -101,16 +101,14 @@ local function save_settings() json.dump_file(SETTINGS_FILE, settings) end
 local combo_was_down = false
 local waiting_for_key = false                        -- rebinding the key
 local recording_combo, recorded_buttons = false, 0   -- rebinding the combo
--- After a capture starts or ends, input waits until everything is released, so the press that
--- started it isn't captured and the one that ended it doesn't act elsewhere.
+-- After a capture starts or ends, input waits until everything is released.
 local release_wait = false
 local function start_key_capture() waiting_for_key, release_wait = true, true end
 local function start_combo_capture() recording_combo, recorded_buttons, release_wait = true, 0, true end
 local function end_capture() waiting_for_key, recording_combo, release_wait = false, false, true end
 
--- The two bindings as a menu shows them. live: show the combo as it is held. The game's options
--- menu rebuilds its page on every text change (its API frees the old page then), so it only gets
--- the result.
+-- The two bindings as a menu shows them. live: show the combo as it is held (the game's options
+-- menu rebuilds its page on every text change, so it only gets the result).
 local function binding_texts(glyph, live)
     try("pad style", update_pad_style)
     local key_text = waiting_for_key and "Press a key..." or key_label(settings.key, glyph)
@@ -119,26 +117,23 @@ local function binding_texts(glyph, live)
 end
 
 -- While capturing, the game's options window ignores input (Esc would also go back).
-skip_while("snow.gui.GuiOptionWindow", "updateOptionOperation()", function()
+skip_while("snow.gui.GuiOptionWindow", "updateOptionOperation", function()
     return waiting_for_key or recording_combo or release_wait
 end)
 
--- The engine's keyboard (Windows key codes, game window only). Not snow.GameKeyboard: the game
--- stops feeding it during the quest-failed stamp.
-local keyboard_device_method = type_def("via.hid.Keyboard"):get_method("get_Device")
-local key_pressed_method = type_def("via.hid.KeyboardDevice"):get_method("isTrigger")   -- this frame
-local key_held_method    = type_def("via.hid.KeyboardDevice"):get_method("isDown")
-local raw_pad_field      = type_def("snow.Pad"):get_field("hard")
-local held_buttons_field = type_def("snow.Pad.Device"):get_field("_on")
+-- The raw keyboard and pad state: the game's getters return nothing while it has input off.
+local function keyboard_keys(field)   -- "_on" held, "_trg" pressed this frame; by Windows key code
+    return singleton("snow.GameKeyboard"):get_field("hardKeyboard"):get_field(field)
+end
+local function key_set(keys, code) return keys:get_element(code):get_field("mValue") end
 
 local function held_pad_buttons()
-    local raw_pad = raw_pad_field:get_data(singleton("snow.Pad"))
-    return held_buttons_field:get_data(raw_pad) & REAL_PAD_BUTTONS
+    return singleton("snow.Pad"):get_field("hard"):get_field("_on") & REAL_PAD_BUTTONS
 end
 
-local function first_key(keyboard, method)   -- from 0x08: skips mouse buttons
+local function first_key(keys)   -- from 0x08: skips mouse buttons
     for code = 0x08, 0xFE do
-        if method:call(keyboard, code) then return code end
+        if key_set(keys, code) then return code end
     end
 end
 
@@ -146,13 +141,13 @@ end
 -- while the hotkeys are off.
 local function poll_input(holding)
     local pressed = false
-    local keyboard = keyboard_device_method:call(nil)
+    local pressed_keys = keyboard_keys("_trg")
     local held_buttons = held_pad_buttons()
 
     if release_wait then
-        release_wait = held_buttons ~= 0 or first_key(keyboard, key_held_method) ~= nil
+        release_wait = held_buttons ~= 0 or first_key(keyboard_keys("_on")) ~= nil
     elseif waiting_for_key then
-        local code = first_key(keyboard, key_pressed_method)
+        local code = first_key(pressed_keys)
         if code then
             if code ~= VK_ESCAPE then
                 settings.key = code
@@ -162,7 +157,7 @@ local function poll_input(holding)
         end
     elseif recording_combo then
         recorded_buttons = recorded_buttons | held_buttons   -- saved when all are released
-        if key_pressed_method:call(keyboard, VK_ESCAPE) then
+        if key_set(pressed_keys, VK_ESCAPE) then
             end_capture()
         elseif held_buttons == 0 and recorded_buttons ~= 0 then
             settings.pad_combo = recorded_buttons
@@ -170,7 +165,7 @@ local function poll_input(holding)
             end_capture()
         end
     elseif settings.enabled or holding then
-        if key_pressed_method:call(keyboard, settings.key) then pressed = true end
+        if key_set(pressed_keys, settings.key) then pressed = true end
         local combo = settings.pad_combo
         local combo_down = combo ~= 0 and (held_buttons & combo) == combo
         if combo_down and not combo_was_down then pressed = true end

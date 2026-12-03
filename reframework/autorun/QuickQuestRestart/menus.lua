@@ -17,7 +17,7 @@ re.on_draw_ui(function()
     if not imgui.tree_node("Quick Quest Restart") then return end
     checkbox("Hotkeys enabled", "enabled")
     checkbox("Hold before restart", "hold")
-    tooltip("The reloaded quest waits on a black screen until you answer the game's box:\nYes starts it, No returns to the village. The restart key or combo also answers Yes.")
+    tooltip("The restart waits on a black screen until you answer the game's box:\nYes reloads the quest, No returns to the village. The restart key or combo also answers Yes.")
 
     local key_text, combo_text = binding_texts(false, true)
     imgui.text("Restart key:")
@@ -57,8 +57,8 @@ if has_mod_menu and mod_menu then
     local TOGGLES = {
         { "Hotkeys", "enabled", "Enables or disables the restart key and controller combo.",
             { "The restart key and controller combo do nothing.", "The restart key and controller combo restart the quest." } },
-        { "Hold before restart", "hold", "Asks before the restarted quest starts: Yes starts it, No returns to the village.",
-            { "The quest restarts right away.", "The reloaded quest waits until you answer: Yes starts it, No returns to the village." } },
+        { "Hold before restart", "hold", "Asks before the quest is reloaded: Yes reloads it, No returns to the village.",
+            { "The quest restarts right away.", "The restart waits until you answer: Yes reloads the quest, No returns to the village." } },
     }
     mod_menu.OnMenu("Quick Quest Restart", "Restart the current solo quest with a hotkey.", function()
         mod_menu.Label("Created by: <COL RED>Samsey</COL>", "")

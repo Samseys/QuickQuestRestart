@@ -10,21 +10,16 @@ local controls = require("QuickQuestRestart.controls")
 require("QuickQuestRestart.menus")
 
 ---- Main update (game thread) -------------------------------------------------
--- The game's managers (these, the pad, ...) appear together about 10 s after launch, then live as
--- long as the game.
-local quest_manager, game_manager = nil, nil
+-- The game's managers appear together about 10 s after launch.
+local ready = false
 re.on_pre_application_entry("UpdateBehavior", function()
-    if not quest_manager then
-        quest_manager, game_manager = util.singleton("snow.QuestManager"), util.singleton("snow.SnowGameManager")
-        if not quest_manager or not game_manager then
-            quest_manager = nil
-            return
-        end
-        util.try("finish leftover hold", restart.finish_leftover_hold, quest_manager)
+    if not ready then
+        if not util.singleton("snow.QuestManager") or not util.singleton("snow.SnowGameManager") then return end
+        ready = true
+        util.try("finish leftover hold", restart.finish_leftover_hold)
     end
     if controls.poll(restart.is_holding()) then restart.request() end
-    restart.update(quest_manager, game_manager, controls.settings.hold)
-    util.try("mute", restart.update_mute)
+    restart.update(controls.settings.hold)
 end)
 
 util.log_info("Loaded v" .. util.VERSION)

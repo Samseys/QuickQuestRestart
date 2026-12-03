@@ -1,7 +1,7 @@
 -- Quick Quest Restart: helpers shared by its modules.
 local util = {}
 
-util.VERSION = "1.0.0"
+util.VERSION = "1.0.1"
 
 function util.log_info(text) log.info("[QuickQuestRestart] " .. text) end
 
@@ -17,6 +17,10 @@ function util.try(label, fn, ...)
     if not ok then util.log_info(label .. " failed: " .. tostring(result)) end
     return ok, result
 end
+
+-- obj:call(method, ...) through try, also when obj is missing.
+local function call(obj, method, ...) return obj:call(method, ...) end
+function util.try_call(obj, method, ...) return util.try(method, call, obj, method, ...) end
 
 util.singleton = sdk.get_managed_singleton
 util.type_def = sdk.find_type_definition
