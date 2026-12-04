@@ -54,17 +54,6 @@ local function is_arena_counter_quest(quest_manager)
     return quest_manager:call("isArenaCounterQuest")
         and quest_manager:get_field("_ArenaEquipKeep") ~= nil   -- the arena set is on (own gear kept aside)
 end
-local arena_set_index = nil   -- the set picked at the counter
-
--- Remembers the picked set (its index in the arena quest data): the member list's own entry.
-sdk.hook(type_def("snow.QuestManager"):get_method("setupArenaEquip"), function(args)
-    arena_set_index = nil
-    local members = sdk.to_managed_object(args[3])
-    if not members then return end
-    for _, member in ipairs(members:get_elements()) do
-        if member:get_field("isMySelf") then arena_set_index = member:get_field("index") end
-    end
-end, nil)
 
 skip_while("snow.QuestManager", "restorationArenaEquip", function()
     return phase == "abandoning" and is_arena_counter_quest(singleton("snow.QuestManager"))
@@ -109,13 +98,23 @@ end
 -- The arena set's kit, as setupArenaEquip fills it: the pouch and the bowgun ammo pouch, replaced.
 local INVENTORY = enum("snow.data.ItemPouch.InventoryTypes", { "Normal", "BulletBottle" })
 local ADD_ITEM_SIGNATURE = "tryAddGameItem(snow.data.ContentsIdSystem.ItemId, System.Int32)"
+
+-- The picked set is the one whose weapon the hunter wears (no arena quest repeats a weapon across its sets):
+-- read from the gear, so it also works after Reset Scripts.
+local function worn_arena_set(arena_sets)
+    local weapon = singleton("snow.data.EquipDataManager"):call("getEquipWeaponData"):call("get_Id")
+    for _, set in ipairs(arena_sets:get_elements()) do
+        if set:get_field("_WepId") == weapon then return set end
+    end
+end
+
 local function refill_arena_kit(quest_manager)
-    if not arena_set_index then   -- picked before Reset Scripts: unknown
-        log_info("arena kit not refilled: the picked set is unknown")
+    local arena_sets = quest_manager:call("getArenaQuestData", -1):get_field("_ArenaPl")   -- -1: the active quest
+    local arena_set = worn_arena_set(arena_sets)
+    if not arena_set then
+        log_info("arena kit not refilled: no arena set has the hunter's weapon")
         return
     end
-    local arena_quest = quest_manager:call("getArenaQuestData", -1)   -- -1: the active quest
-    local arena_set = arena_quest:get_field("_ArenaPl"):get_element(arena_set_index)
     local pouch = singleton("snow.data.DataManager"):get_field("_ItemPouch")
     for _, kit in ipairs({ { INVENTORY.Normal, "_Pouch" }, { INVENTORY.BulletBottle, "_GannerPouch" } }) do
         pouch:call("clear", kit[1])
@@ -124,7 +123,7 @@ local function refill_arena_kit(quest_manager)
             if count > 0 then pouch:call(ADD_ITEM_SIGNATURE, item:get_field("_Item"), count) end
         end
     end
-    log_info("arena kit refilled (set " .. arena_set_index .. ")")
+    log_info("arena kit refilled")
 end
 
 -- What a normal depart does, minus the quest board. Stops at the first step that fails.
