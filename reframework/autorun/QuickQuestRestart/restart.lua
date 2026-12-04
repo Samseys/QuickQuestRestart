@@ -1,6 +1,7 @@
 -- The restart: the game's abandon with its jump to the village blocked, then a reload of the quest.
--- Phases: idle -> abandoning -> [holding ->] reload -> loading -> started -> idle
--- holding ("Hold before restart"): the game's Yes/No box. Yes -> reload; No -> the village.
+-- Phases: idle -> abandoning -> [holding -> abandoning ->] reload -> loading -> started -> idle
+-- holding ("Hold before restart"): the game's Yes/No box over the paused ending. Yes -> the restart goes on;
+-- No -> idle: the game's own abandon finishes.
 local util = require("QuickQuestRestart.util")
 local try, try_call, singleton, type_def, enum = util.try, util.try_call, util.singleton, util.type_def, util.enum
 local arg_u32, skip_while, log_info, set_status = util.arg_u32, util.skip_while, util.log_info, util.set_status
@@ -20,7 +21,7 @@ local cleanup_after_reload        -- defined below
 
 ---- Hooks ---------------------------------------------------------------------
 local function restarting() return phase ~= "idle" end
-local function blocking_quest_exit() return phase == "abandoning" or phase == "holding" or phase == "reload" end
+local function blocking_quest_exit() return phase == "abandoning" or phase == "reload" end
 
 -- The abandon music, and the center popups ("Quest abandoned", "Rewards decreased").
 skip_while("snow.wwise.WwiseMusicManager", "startToPlayQuestResetMusic", restarting)
@@ -30,8 +31,43 @@ skip_while("snow.QuestManager", "questCancel", blocking_quest_exit)   -- keeps t
 -- The blocked jump to the village moves the restart on: by then the old monsters are shut down.
 skip_while("snow.SnowGameManager", "jumpWithDark", function(args)
     if arg_u32(args[3]) ~= GAME_STATUS.Village then return false end
-    if phase == "abandoning" then phase = hold_wanted and "holding" or "reload" end
+    if phase == "abandoning" then phase = "reload" end
     return blocking_quest_exit()
+end)
+
+-- The hold pauses the ending at WaitFadeOut, a step the game waits in for its fade-out. The hunter and the
+-- pouch are still as in the quest, and nothing has been given back yet, so No can let the game's own abandon
+-- finish. The game's own wait isn't enough: it ends with the fade-out, and the box needs the fade stopped.
+skip_while("snow.QuestManager", "updateQuestEndFlow", function()
+    if phase == "abandoning" and hold_wanted
+        and singleton("snow.QuestManager"):get_field("_EndFlow") == END_FLOW.WaitFadeOut then
+        phase = "holding"
+    end
+    return phase == "holding"
+end)
+
+-- Arena counter quests: departing from the counter puts on the picked arena set and its item kit
+-- (setupArenaEquip), and the quest's end gives the hunter's own gear and pouch back (restorationArenaEquip).
+-- The abandon would do that too, so a restart skips it: the arena set stays on and the reload refills the kit.
+-- Calling setupArenaEquip again instead crashed: it needs the counter screen's loaded equipment.
+local function is_arena_counter_quest(quest_manager)
+    return quest_manager:call("isArenaCounterQuest")
+        and quest_manager:get_field("_ArenaEquipKeep") ~= nil   -- the arena set is on (own gear kept aside)
+end
+local arena_set_index = nil   -- the set picked at the counter
+
+-- Remembers the picked set (its index in the arena quest data): the member list's own entry.
+sdk.hook(type_def("snow.QuestManager"):get_method("setupArenaEquip"), function(args)
+    arena_set_index = nil
+    local members = sdk.to_managed_object(args[3])
+    if not members then return end
+    for _, member in ipairs(members:get_elements()) do
+        if member:get_field("isMySelf") then arena_set_index = member:get_field("index") end
+    end
+end, nil)
+
+skip_while("snow.QuestManager", "restorationArenaEquip", function()
+    return phase == "abandoning" and is_arena_counter_quest(singleton("snow.QuestManager"))
 end)
 
 -- The cleanup runs right before the game's questStart, so it isn't counted in the quest's time.
@@ -70,6 +106,27 @@ local function reset_end_fields(quest_manager)
     end
 end
 
+-- The arena set's kit, as setupArenaEquip fills it: the pouch and the bowgun ammo pouch, replaced.
+local INVENTORY = enum("snow.data.ItemPouch.InventoryTypes", { "Normal", "BulletBottle" })
+local ADD_ITEM_SIGNATURE = "tryAddGameItem(snow.data.ContentsIdSystem.ItemId, System.Int32)"
+local function refill_arena_kit(quest_manager)
+    if not arena_set_index then   -- picked before Reset Scripts: unknown
+        log_info("arena kit not refilled: the picked set is unknown")
+        return
+    end
+    local arena_quest = quest_manager:call("getArenaQuestData", -1)   -- -1: the active quest
+    local arena_set = arena_quest:get_field("_ArenaPl"):get_element(arena_set_index)
+    local pouch = singleton("snow.data.DataManager"):get_field("_ItemPouch")
+    for _, kit in ipairs({ { INVENTORY.Normal, "_Pouch" }, { INVENTORY.BulletBottle, "_GannerPouch" } }) do
+        pouch:call("clear", kit[1])
+        for _, item in ipairs(arena_set:get_field(kit[2]):get_elements()) do
+            local count = item:get_field("_Num")
+            if count > 0 then pouch:call(ADD_ITEM_SIGNATURE, item:get_field("_Item"), count) end
+        end
+    end
+    log_info("arena kit refilled (set " .. arena_set_index .. ")")
+end
+
 -- What a normal depart does, minus the quest board. Stops at the first step that fails.
 local function reload_quest()
     local game_manager = singleton("snow.SnowGameManager")
@@ -84,6 +141,7 @@ local function reload_quest()
             quest_manager:set_field("_QuestJoinTime", full_time)
         end
         try("clear_leftover_ui", clear_leftover_ui)
+        if is_arena_counter_quest(quest_manager) then try("refill_arena_kit", refill_arena_kit, quest_manager) end
         quest_manager:set_field("_QuestStatus", QUEST_STATUS.Ready)
         -- internalJump(Quest) is the village -> quest transition, so pretend to be in the village.
         game_manager:call("set_CurrentStatus", GAME_STATUS.Village)
@@ -174,7 +232,7 @@ local function ensure_game_black()   -- true once the game's fade is fully black
 end
 
 ---- Hold box ------------------------------------------------------------------
--- Opens where the jump to the village is blocked: the old quest has ended, nothing is reloaded.
+-- Opens over the paused ending (see the updateQuestEndFlow hook): the old quest is still loaded.
 -- The game has input off while the quest status is Reset: under the box the status is None.
 -- The box doesn't hold its text: it needs a string that is never freed (a Lua string crashed).
 local HOLD_TEXT = "Start the quest?"
@@ -218,23 +276,35 @@ local function cancel(message)
     set_status(message)
 end
 
--- The hold's No: the two calls the restart blocked, so the game's abandon ends as it normally does.
+-- A failed reload after the exit was blocked: the two calls the restart blocked, so the game's abandon ends
+-- as it normally does.
 local function leave_for_village()
     local quest_manager = singleton("snow.QuestManager")
+    if is_arena_counter_quest(quest_manager) then   -- giving the own gear back needs the hunter, gone by now
+        log_info("The arena set stays on: the reload failed after the quest had ended")
+    end
     reset_end_fields(quest_manager)
     quest_manager:set_field("_QuestStatus", QUEST_STATUS.Reset)   -- as the game has it at this call
     quest_manager:call("questCancel")
     singleton("snow.SnowGameManager"):call("jumpWithDark", GAME_STATUS.Village, true)
 end
 
--- Reset Scripts during a hold leaves the ended quest under the box: the next load answers No.
+-- The answer: the box closes, black at once (the stage shows through the near-black), and the ending
+-- continues from WaitFadeOut with the status it had.
+local function resume_ending()
+    close_hold_box()
+    request_game_fade_out(true)
+    singleton("snow.QuestManager"):set_field("_QuestStatus", QUEST_STATUS.Reset)
+end
+
+-- Reset Scripts during a hold leaves the box over the paused ending, and the ending no longer paused: the
+-- next load answers No (before the game's update of that frame).
 local function finish_leftover_hold()
     local gui_manager = singleton("snow.gui.GuiManager")
     if not gui_manager:call("isOpenYNInfo") then return end
     local window = gui_manager:call("get_refGuiCommonYNInfoWindow")
     if window:get_field("_YNInfoText"):call("get_Message") ~= HOLD_TEXT then return end   -- the game's own
-    gui_manager:call("closeYNInfo")
-    leave_for_village()
+    resume_ending()
     log_info("Left the quest a hold kept waiting at Reset Scripts")
 end
 
@@ -250,16 +320,12 @@ local function update_holding()
     restart_requested = false
     if not yes and result ~= YN_RESULT.No then return end
 
-    -- Fully black again at once: the stage shows through the near-black.
-    if hold_box == "open" then try("close hold box", close_hold_box) end
-    try("game black", request_game_fade_out, true)
+    try("resume the ending", resume_ending)
     if yes then
-        phase = "reload"
-        return
-    end
-    phase = "idle"   -- before the calls: they are no longer blocked
-    if not try("leave for the village", leave_for_village) then
-        cancel("Leaving failed (details in the log)")
+        hold_wanted = false
+        phase = "abandoning"   -- the exit stays blocked: the restart goes on
+    else
+        phase = "idle"   -- nothing blocked: the game's own abandon
     end
 end
 
@@ -307,6 +373,20 @@ local function start_restart(hold_enabled)
     end
 end
 
+-- A broken restart must never stay on black or paused: fade back in, and make the exit to the village if the
+-- restart had already blocked it. A paused ending finishes as the game's abandon.
+local function fail(message)
+    if phase == "holding" then
+        phase = "idle"
+        try("resume the ending", resume_ending)
+        set_status(message)
+        return
+    end
+    local exit_blocked = phase == "reload"
+    cancel(message)
+    if exit_blocked then try("leave for the village", leave_for_village) end
+end
+
 -- One step per update. The hooks above also move the phase on.
 local function step(hold_enabled)
     if restart_requested and phase ~= "holding" then   -- while holding, it answers Yes
@@ -329,9 +409,10 @@ local function step(hold_enabled)
 
     elseif phase == "reload" then   -- once the game's fade is black
         if ensure_game_black() then
-            phase = "loading"
-            if not reload_quest() then
-                cancel("Reload failed (details in the log)")
+            if reload_quest() then
+                phase = "loading"
+            else
+                fail("Reload failed (details in the log)")   -- the quest has ended: off to the village
             end
         end
 
@@ -342,14 +423,6 @@ local function step(hold_enabled)
         phase = "idle"
         reset_spiritbird_hp()
     end
-end
-
--- A broken restart must never stay on black: fade back in, and make the exit to the village if the
--- restart had already blocked it.
-local function fail(message)
-    local exit_blocked = phase == "holding" or phase == "reload"
-    cancel(message)
-    if exit_blocked then try("leave for the village", leave_for_village) end
 end
 
 local STALL_SECONDS = 30   -- the black phases take about a second
