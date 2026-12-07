@@ -431,7 +431,7 @@ local function update_restart(hold_enabled)
     local now = os.clock()
     phase_seconds = phase == watched_phase and phase_seconds + math.min(now - last_update, 0.1) or 0
     watched_phase, last_update = phase, now
-    local black_phase = phase == "abandoning" or phase == "reload" or phase == "loading"
+    local black_phase = phase == "abandoning" or phase == "reload"
     if black_phase and phase_seconds > STALL_SECONDS then
         fail("Restart timed out")
     elseif not try("restart step", step, hold_enabled) and phase ~= "idle" then
