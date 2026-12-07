@@ -1,7 +1,7 @@
 -- Quick Quest Restart: helpers shared by its modules.
 local util = {}
 
-util.VERSION = "1.0.3"
+util.VERSION = "1.0.4"
 
 function util.log_info(text) log.info("[QuickQuestRestart] " .. text) end
 
