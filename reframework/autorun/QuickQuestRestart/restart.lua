@@ -192,6 +192,12 @@ function cleanup_after_reload()
             end
         end
     end)
+    -- What the buddies gathered and their per-quest gathering counts.
+    try("clear_buddy_pouch", function()
+        local buddy_pouch = singleton("snow.data.DataManager"):get_field("_OtItemPouch")
+        buddy_pouch:call("clearPouch")
+        buddy_pouch:call("resetTableCount")
+    end)
 end
 
 -- The update after questStart: set before it, the HUD kept showing the Spiritbird HP.
