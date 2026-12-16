@@ -126,11 +126,27 @@ local function refill_arena_kit(quest_manager)
     log_info("arena kit refilled")
 end
 
--- What a normal depart does, minus the quest board. Stops at the first step that fails.
+-- The quest counter's accept: sets the quest's reward, faints, timers and flags again from the quest data.
+-- It needs a fresh identifier (the old one counts as already active), passed as the address of a slot holding it.
+local ARRAY_DATA_OFFSET = 0x20   -- where element 0 starts in a managed array of references
+local function accept_again(quest_manager)
+    local identifier = sdk.create_instance("snow.LobbyManager.QuestIdentifier")
+    local array = sdk.create_managed_array("System.Object", 1)   -- a typed array throws
+    array[0] = identifier
+    if array:read_qword(ARRAY_DATA_OFFSET) ~= identifier:get_address() then error("unexpected array layout") end
+    local slot = array:get_address() + ARRAY_DATA_OFFSET
+    identifier:call("reset(System.Boolean)", true)
+    quest_manager:call("makeQuestIdentifierParam(snow.LobbyManager.QuestIdentifier, snow.quest.QuestData)",
+        slot, quest_manager:call("getActiveQuestData"))
+    quest_manager:call("questActivateSub(snow.LobbyManager.QuestIdentifier)", slot)
+end
+
+-- What the quest board and a normal depart do. Stops at the first step that fails.
 local function reload_quest()
     local game_manager = singleton("snow.SnowGameManager")
     local reloaded = try("reload", function()
         local quest_manager = singleton("snow.QuestManager")
+        accept_again(quest_manager)
         quest_manager:call("preInitQuestParam")
         quest_manager:call("initQuestParam")
         reset_end_fields(quest_manager)
@@ -175,11 +191,6 @@ function cleanup_after_reload()
                 changes[#changes + 1] = "endemic slot " .. slot_number .. " x" .. count
             end
         end
-    end)
-    try("reset_faints", function()
-        local quest_manager = singleton("snow.QuestManager")
-        set_and_record(quest_manager, "_DeathNum", 0)
-        set_and_record(quest_manager, "_RemMoney", quest_manager:get_field("_StartRemMoney"))
     end)
 end
 
