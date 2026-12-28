@@ -92,15 +92,6 @@ local function clear_leftover_ui()
     end
 end
 
--- Fresh-depart values the abandon changes.
-local END_FIELD_DEFAULTS = { _QuestEndTimerSec = 60.0, _QuestEndFlowTimer = 0.0,
-    _EventEndSyncWaitTimer = 0.0, _ResultWaitTime = 3, _ResultOkTimer = 89.5 }
-local function reset_end_fields(quest_manager)
-    for field, value in pairs(END_FIELD_DEFAULTS) do
-        quest_manager:set_field(field, value)
-    end
-end
-
 -- The arena set's kit, as setupArenaEquip fills it: the pouch and the bowgun ammo pouch, replaced.
 local INVENTORY = enum("snow.data.ItemPouch.InventoryTypes", { "Normal", "BulletBottle" })
 local ADD_ITEM_SIGNATURE = "tryAddGameItem(snow.data.ContentsIdSystem.ItemId, System.Int32)"
@@ -155,7 +146,6 @@ local function reload_quest()
         accept_again(quest_manager)
         quest_manager:call("preInitQuestParam")
         quest_manager:call("initQuestParam")
-        reset_end_fields(quest_manager)
         local full_time = quest_manager:get_field("_QuestMaxTimeMin") * 60.0
         if full_time > 0 then   -- 0: no time limit (Tours)
             quest_manager:set_field("_QuestTimerSec", full_time)
@@ -308,7 +298,6 @@ local function leave_for_village()
     if is_arena_counter_quest(quest_manager) then   -- giving the own gear back needs the hunter, gone by now
         log_info("The arena set stays on: the reload failed after the quest had ended")
     end
-    reset_end_fields(quest_manager)
     quest_manager:set_field("_QuestStatus", QUEST_STATUS.Reset)   -- as the game has it at this call
     quest_manager:call("questCancel")
     singleton("snow.SnowGameManager"):call("jumpWithDark", GAME_STATUS.Village, true)
