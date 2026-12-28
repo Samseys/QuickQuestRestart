@@ -59,8 +59,14 @@ skip_while("snow.QuestManager", "restorationArenaEquip", function()
     return phase == "abandoning" and is_arena_counter_quest(singleton("snow.QuestManager"))
 end)
 
+-- Restarting right after a faint leaves this on, and the next quest's followers warp non-stop.
+local function clear_cart_flag()
+    singleton("snow.CameraManager"):set_field("_IsTransportNekotaku", false)
+end
+
 -- The cleanup runs right before the game's questStart, so it isn't counted in the quest's time.
 sdk.hook(type_def("snow.QuestManager"):get_method("questStart"), function()
+    try("clear_cart_flag", clear_cart_flag)
     if phase == "loading" then
         cleanup_after_reload()
         phase = "started"
@@ -181,6 +187,9 @@ function cleanup_after_reload()
     try("clear_leftover_ui", clear_leftover_ui)
     try("reset_end_mark", function()   -- set by the abandon's stamp
         set_and_record(singleton("snow.gui.GuiManager"), "<isEndMarkMenu>k__BackingField", false)
+    end)
+    try("reset_revival_flag", function()   -- turned off by a failed quest
+        set_and_record(singleton("snow.CameraManager"), "_IsCanPlayerRevival", true)
     end)
     try("clear_endemic_pouch", function()   -- carried endemic life (Aurortle etc.)
         local pouch = singleton("snow.data.DataManager"):get_field("<Ec_ItemPouch>k__BackingField")
