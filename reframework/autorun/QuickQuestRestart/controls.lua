@@ -137,9 +137,9 @@ local function first_key(keys)   -- from 0x08: skips mouse buttons
     end
 end
 
--- Returns true when the restart key or combo was pressed. holding: they also answer the hold's box
+-- Returns true when the restart key or combo was pressed. asking: they also answer the question box
 -- while the hotkeys are off.
-local function poll_input(holding)
+local function poll_input(asking)
     local pressed = false
     local pressed_keys = keyboard_keys("_trg")
     local held_buttons = held_pad_buttons()
@@ -164,7 +164,7 @@ local function poll_input(holding)
             save_settings()
             end_capture()
         end
-    elseif settings.enabled or holding then
+    elseif settings.enabled or asking then
         if key_set(pressed_keys, settings.key) then pressed = true end
         local combo = settings.pad_combo
         local combo_down = combo ~= 0 and (held_buttons & combo) == combo

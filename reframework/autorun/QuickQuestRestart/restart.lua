@@ -1,12 +1,13 @@
 -- The restart: the game's abandon with its jump to the village blocked, then a reload of the quest.
--- Phases: idle -> abandoning -> [holding -> abandoning ->] reload -> loading -> started -> idle
--- holding ("Hold before restart"): the game's Yes/No box over the paused ending. Yes -> the restart goes on;
--- No -> idle: the game's own abandon finishes.
+-- Phases: idle -> [pausing -> asking ->] abandoning -> reload -> loading -> idle
+-- pausing, asking ("Hold before restart"): the question over the paused quest. No -> idle: the quest, or the ending
+-- of a failed one, continues where it was.
 local util = require("QuickQuestRestart.util")
+local question_box = require("QuickQuestRestart.question_box")
 local try, try_call, singleton, type_def, enum = util.try, util.try_call, util.singleton, util.type_def, util.enum
 local arg_u32, skip_while, log_info, set_status = util.arg_u32, util.skip_while, util.log_info, util.set_status
 
-local QUEST_STATUS = enum("snow.QuestManager.Status", { "None", "Ready", "Play", "Failed", "Reset" })
+local QUEST_STATUS = enum("snow.QuestManager.Status", { "Ready", "Play", "Failed", "Reset" })
 local GAME_STATUS  = enum("snow.SnowGameManager.StatusType", { "Village", "Quest" })
 -- 1 WaitEndTimer, 2-8 camera (3 waits for the fade-out), 9 Stamp, 10 WaitFadeOut, 15 End
 local END_FLOW     = enum("snow.QuestManager.EndFlow", { "WaitFadeCameraDemo", "LoadCameraDemo", "WaitFadeOut" })
@@ -14,13 +15,13 @@ local DIALOG_STATE = enum("snow.gui.GuiCommonDialogWindow.DialogAnimState", { "F
 
 ---- State ---------------------------------------------------------------------
 local phase = "idle"
-local restart_requested = false   -- by the hotkeys or menus; also answers Yes while holding
-local hold_wanted = false         -- this restart stops at the hold box
+local restart_requested = false   -- by the hotkeys or menus; also answers Yes while asking
 local fade_shortened = false      -- this restart has replaced the ending's fade-out with a short one
 local cleanup_after_reload        -- defined below
 
 ---- Hooks ---------------------------------------------------------------------
-local function restarting() return phase ~= "idle" end
+local function is_asking() return phase == "pausing" or phase == "asking" end   -- the quest is untouched
+local function restarting() return phase ~= "idle" and not is_asking() end
 local function blocking_quest_exit() return phase == "abandoning" or phase == "reload" end
 
 -- The abandon music, and the center popups ("Quest abandoned", "Rewards decreased").
@@ -33,17 +34,6 @@ skip_while("snow.SnowGameManager", "jumpWithDark", function(args)
     if arg_u32(args[3]) ~= GAME_STATUS.Village then return false end
     if phase == "abandoning" then phase = "reload" end
     return blocking_quest_exit()
-end)
-
--- The hold pauses the ending at WaitFadeOut, a step the game waits in for its fade-out. The hunter and the
--- pouch are still as in the quest, and nothing has been given back yet, so No can let the game's own abandon
--- finish. The game's own wait isn't enough: it ends with the fade-out, and the box needs the fade stopped.
-skip_while("snow.QuestManager", "updateQuestEndFlow", function()
-    if phase == "abandoning" and hold_wanted
-        and singleton("snow.QuestManager"):get_field("_EndFlow") == END_FLOW.WaitFadeOut then
-        phase = "holding"
-    end
-    return phase == "holding"
 end)
 
 -- Arena counter quests: departing from the counter puts on the picked arena set and its item kit
@@ -59,6 +49,9 @@ skip_while("snow.QuestManager", "restorationArenaEquip", function()
     return phase == "abandoning" and is_arena_counter_quest(singleton("snow.QuestManager"))
 end)
 
+-- During a faint the game closes its windows every frame, and a closed box answers No.
+skip_while("snow.gui.GuiManager", "closeForceUI", is_asking)
+
 -- Restarting right after a faint leaves this on, and the next quest's followers warp non-stop.
 local function clear_cart_flag()
     singleton("snow.CameraManager"):set_field("_IsTransportNekotaku", false)
@@ -69,7 +62,6 @@ sdk.hook(type_def("snow.QuestManager"):get_method("questStart"), function()
     try("clear_cart_flag", clear_cart_flag)
     if phase == "loading" then
         cleanup_after_reload()
-        phase = "started"
     end
 end, nil)
 
@@ -224,64 +216,22 @@ local function fade_sound_settings()   -- with _BGM false, a fade stopped the mu
     fade_settings:set_field("_Environment", true)
     return fade_settings
 end
-local function request_game_fade_out(from_black)   -- from_black: black at once, not from the current alpha
+local function request_game_fade_out()
     local start_alpha = ValueType.new(type_def("System.Nullable`1<System.Byte>"))   -- none: the current alpha
-    if from_black then
-        start_alpha:set_field("_HasValue", true)
-        start_alpha:set_field("_Value", 255)
-    end
     singleton("snow.FadeManager"):call("requestFadeOut", GAME_FADE_OUT_SECONDS, true, fade_sound_settings(), start_alpha)
 end
 local function request_game_fade_in()
     singleton("snow.FadeManager"):call("requestFadeIn", GAME_FADE_IN_SECONDS, fade_sound_settings())
 end
 
--- The reload and the hold box wait for black, asking again whenever the game isn't fading out.
-local FADE_MODE = enum("snow.FadeManager.MODE", { "FADE_OUT", "FINISH" })
+-- The reload waits for black, asking again whenever the game isn't fading out.
+local FADE_MODE = enum("snow.FadeManager.MODE", { "FADE_OUT" })
 local function ensure_game_black()   -- true once the game's fade is fully black (or can't be)
     local fade_manager = singleton("snow.FadeManager")
     if fade_manager:call("get_FadeAlpha") >= 255 then return true end
     if fade_manager:call("get_FadeMode") == FADE_MODE.FADE_OUT then return false end
     local requested = try("game fade out", request_game_fade_out)
     return not requested   -- a failed request isn't waited for
-end
-
----- Hold box ------------------------------------------------------------------
--- Opens over the paused ending (see the updateQuestEndFlow hook): the old quest is still loaded.
--- The game has input off while the quest status is Reset: under the box the status is None.
--- The box doesn't hold its text: it needs a string that is never freed (a Lua string crashed).
-local HOLD_TEXT = "Start the quest?"
-local HOLD_TEXT_KEPT = sdk.create_managed_string(HOLD_TEXT):add_ref_permanent()
-local HOLD_BOX_LAYER = 58   -- SaveCheck, above the game's fade (55)
-local OPEN_YN_SIGNATURE = "setOpenYNInfo(System.String, snow.gui.GuiManager.YNInfoUIState, "
-    .. "snow.gui.SnowGuiCommonUtility.Segment, System.Boolean, System.Boolean, snow.quest.QuestData, System.Guid, System.Single)"
-local YN_STATE   = enum("snow.gui.GuiManager.YNInfoUIState", { "SELECT_YES" })
-local YN_RESULT  = enum("snow.gui.GuiManager.YNInfoResult", { "Yes", "No" })
-local hold_box = nil   -- nil, "open" or "failed" (the restart key and combo still answer Yes)
--- Input is also off while the fade is fading out or fully black: under the box it is held at
--- alpha 254, by a very slow fade-in stopped (FINISH) once it has moved.
-local NEAR_BLACK_FADE_SECONDS = 600.0
-
-local function open_hold_box()   -- over the game's own black
-    singleton("snow.QuestManager"):set_field("_QuestStatus", QUEST_STATUS.None)
-    local no_guid = ValueType.new(type_def("System.Guid"))   -- no title
-    singleton("snow.gui.GuiManager"):call(OPEN_YN_SIGNATURE, HOLD_TEXT_KEPT, YN_STATE.SELECT_YES, HOLD_BOX_LAYER,
-        false, false, nil, no_guid, 0.0)
-    singleton("snow.FadeManager"):call("requestFadeIn", NEAR_BLACK_FADE_SECONDS, fade_sound_settings())
-end
-
-local function close_hold_box()
-    local gui_manager = singleton("snow.gui.GuiManager")
-    if gui_manager:call("isOpenYNInfo") then gui_manager:call("closeYNInfo") end
-end
-
--- Yes, No or None (YNInfoResult): the game's own box update, with the player's bindings.
-local function hold_box_result()
-    local fade_manager = singleton("snow.FadeManager")
-    if fade_manager:call("get_FadeAlpha") < 255 and fade_manager:call("get_FadeMode") ~= FADE_MODE.FINISH then
-        fade_manager:call("set_FadeMode", FADE_MODE.FINISH)   -- stopped at 255, it'd stay fully black (no input)
-    end
-    return singleton("snow.gui.GuiManager"):call("updateYNInfoWindow", 0)
 end
 
 ---- Restart steps -------------------------------------------------------------
@@ -303,84 +253,43 @@ local function leave_for_village()
     singleton("snow.SnowGameManager"):call("jumpWithDark", GAME_STATUS.Village, true)
 end
 
--- The answer: the box closes, black at once (the stage shows through the near-black), and the ending
--- continues from WaitFadeOut with the status it had.
-local function resume_ending()
-    close_hold_box()
-    request_game_fade_out(true)
-    singleton("snow.QuestManager"):set_field("_QuestStatus", QUEST_STATUS.Reset)
-end
-
--- Reset Scripts during a hold leaves the box over the paused ending, and the ending no longer paused: the
--- next load answers No (before the game's update of that frame).
-local function finish_leftover_hold()
-    local gui_manager = singleton("snow.gui.GuiManager")
-    if not gui_manager:call("isOpenYNInfo") then return end
-    local window = gui_manager:call("get_refGuiCommonYNInfoWindow")
-    if window:get_field("_YNInfoText"):call("get_Message") ~= HOLD_TEXT then return end   -- the game's own
-    resume_ending()
-    log_info("Left the quest a hold kept waiting at Reset Scripts")
-end
-
-local function update_holding()
-    local result = nil
-    if hold_box == "open" then
-        local ok, value = try("hold box input", hold_box_result)
-        if ok then result = value end
-    elseif not hold_box and ensure_game_black() then
-        hold_box = try("open hold box", open_hold_box) and "open" or "failed"
-    end
-    local yes = restart_requested or result == YN_RESULT.Yes
-    restart_requested = false
-    if not yes and result ~= YN_RESULT.No then return end
-
-    try("resume the ending", resume_ending)
-    if yes then
-        hold_wanted = false
-        phase = "abandoning"   -- the exit stays blocked: the restart goes on
-    else
-        phase = "idle"   -- nothing blocked: the game's own abandon
-    end
-end
-
 local function is_online()   -- unknown counts as online
     local ok, online = try_call(singleton("snow.enemy.EnemyManager"), "get_IsQuestOnline")
     return not ok or online
 end
 
-local function start_restart(hold_enabled)
-    if phase ~= "idle" then
-        set_status("Restart already in progress")
-        return
-    end
-    local quest_manager = singleton("snow.QuestManager")
-    local quest_status = quest_manager:get_field("_QuestStatus")
-    -- A fail can become an abandon until its onQuestEnd (at the end of WaitFadeOut).
-    local failing = quest_status == QUEST_STATUS.Failed
+-- A fail can become an abandon until its onQuestEnd (at the end of WaitFadeOut).
+local function is_failing(quest_manager)
+    return quest_manager:get_field("_QuestStatus") == QUEST_STATUS.Failed
         and quest_manager:get_field("_EndFlow") <= END_FLOW.WaitFadeOut
-    if quest_status ~= QUEST_STATUS.Play and not failing then
+end
+
+local function can_restart()   -- tells the player why not
+    local quest_manager = singleton("snow.QuestManager")
+    if quest_manager:get_field("_QuestStatus") ~= QUEST_STATUS.Play and not is_failing(quest_manager) then
         set_status("Not in an active quest")
-        return
+        return false
     end
     if is_online() then
         set_status("Only works in solo (offline) quests")
-        return
+        return false
     end
     -- The game makes an abandon wait during the opening camera.
     local ok, in_opening = try_call(singleton("snow.CameraManager"), "get_IsQuestStartDemo")
     if ok and in_opening then
         set_status("Not during the quest's opening")
-        return
+        return false
     end
+    return true
+end
 
+local function abandon()
+    local quest_manager = singleton("snow.QuestManager")
     phase = "abandoning"
-    hold_wanted = hold_enabled
-    hold_box = nil
     fade_shortened = false
-    util.status.text = ""
     local music_manager = singleton("snow.wwise.WwiseMusicManager")
     try_call(music_manager, "stopToPlayQestMusic")
-    if failing then   -- the ending continues as an abandon
+    if is_failing(quest_manager) then   -- the ending continues as an abandon
         try_call(music_manager, "stopQuestJingle")   -- the fail music, playing since the fail
         quest_manager:set_field("_QuestStatus", QUEST_STATUS.Reset)
     elseif not try_call(quest_manager, "notifyReset") then
@@ -389,11 +298,11 @@ local function start_restart(hold_enabled)
 end
 
 -- A broken restart must never stay on black or paused: fade back in, and make the exit to the village if the
--- restart had already blocked it. A paused ending finishes as the game's abandon.
+-- restart had already blocked it. Before a Yes, the quest just continues.
 local function fail(message)
-    if phase == "holding" then
+    if is_asking() then
+        if phase == "asking" then question_box.close() else question_box.unpause() end
         phase = "idle"
-        try("resume the ending", resume_ending)
         set_status(message)
         return
     end
@@ -402,14 +311,58 @@ local function fail(message)
     if exit_blocked then try("leave for the village", leave_for_village) end
 end
 
+local ALREADY_PAUSED = "Not while the game is paused or asking something"
+
+local function start_restart(ask)
+    if not can_restart() then return end
+    util.status.text = ""
+    if not ask then
+        abandon()
+    elseif question_box.is_paused() or question_box.is_box_open() then
+        set_status(ALREADY_PAUSED)
+    else
+        phase = "pausing"
+    end
+end
+
+local function update_pausing()
+    if not can_restart() then   -- the quest ended before the pause applied
+        phase = "idle"
+        question_box.unpause()
+    elseif question_box.is_pause_window_open() or question_box.is_box_open() then   -- the player or the game was first
+        fail(ALREADY_PAUSED)
+    elseif not question_box.is_paused() then
+        question_box.request_pause()   -- again if needed: the game drops it at some moments
+    else
+        phase = "asking"
+        question_box.open()
+    end
+end
+
+local function update_asking(requested)
+    local answer = requested and "yes" or question_box.poll()
+    if not answer then return end
+    question_box.close()
+    phase = "idle"
+    if answer == "yes" then abandon() end
+end
+
 -- One step per update. The hooks above also move the phase on.
 local function step(hold_enabled)
-    if restart_requested and phase ~= "holding" then   -- while holding, it answers Yes
-        restart_requested = false
-        start_restart(hold_enabled)   -- mid-restart, this reports "Restart already in progress"
-    end
+    local requested = restart_requested
+    restart_requested = false
+    if requested and restarting() then set_status("Restart already in progress") end
 
-    if phase == "abandoning" then
+    if phase == "idle" then
+        if requested then start_restart(hold_enabled) end
+
+    elseif phase == "pausing" then
+        update_pausing()
+
+    elseif phase == "asking" then
+        update_asking(requested)
+
+    elseif phase == "abandoning" then
         local quest_manager = singleton("snow.QuestManager")
         local end_flow = quest_manager:get_field("_EndFlow")
         -- Replace the ending's 0.5 s fade-out with a short one, once the game has requested it.
@@ -431,12 +384,11 @@ local function step(hold_enabled)
             end
         end
 
-    elseif phase == "holding" then
-        update_holding()
-
-    elseif phase == "started" then   -- the update after questStart
-        phase = "idle"
-        reset_spiritbird_hp()
+    elseif phase == "loading" then
+        if singleton("snow.QuestManager"):get_field("_QuestStatus") == QUEST_STATUS.Play then   -- questStart has run
+            phase = "idle"
+            reset_spiritbird_hp()
+        end
     end
 end
 
@@ -457,10 +409,9 @@ end
 
 local restart = {}
 
--- Asks for a restart (the hotkeys and menus); while holding, it answers Yes.
+-- Asks for a restart (the hotkeys and menus); while asking, it answers Yes.
 function restart.request() restart_requested = true end
-function restart.is_holding() return phase == "holding" end
+restart.is_asking = is_asking
 restart.update = update_restart
-restart.finish_leftover_hold = finish_leftover_hold
 
 return restart

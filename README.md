@@ -2,7 +2,7 @@
 
 A mod for Monster Hunter Rise that restarts the current solo quest with a configurable hotkey (default F5 or Select + R3).
 
-Optionally, it can hold the restarted quest on a black screen before it begins, asking whether to start it or return to the village.
+Optionally, it can pause the quest and ask before restarting: Yes restarts it, No continues it.
 
 ## Requirements
 
