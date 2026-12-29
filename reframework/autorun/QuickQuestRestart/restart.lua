@@ -367,7 +367,8 @@ local function start_restart(hold_enabled)
         return
     end
     -- The game makes an abandon wait during the opening camera.
-    if select(2, try_call(singleton("snow.CameraManager"), "get_IsQuestStartDemo")) then
+    local ok, in_opening = try_call(singleton("snow.CameraManager"), "get_IsQuestStartDemo")
+    if ok and in_opening then
         set_status("Not during the quest's opening")
         return
     end
